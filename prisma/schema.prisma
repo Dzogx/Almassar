@@ -1,0 +1,231 @@
+// منصة الاجتماعيات الرقمية - المقاطعة الأولى ورقلة
+// Database schema - PostgreSQL (Production)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  // رابط مباشر (بدون pgbouncer/connection pooling) - مطلوب لـ Neon/Supabase أثناء migrate
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  TEACHER
+  INSPECTOR
+}
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  REJECTED
+  DISABLED
+}
+
+enum TicketType {
+  LESSON_REQUEST
+  EXAM_REQUEST
+  PEDAGOGY_QUESTION
+  ISSUE
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum Subject {
+  TARIKH
+  JOGHRAFIA
+  TARBIA_MADANIA
+}
+
+enum Level {
+  MOTAWASSIT
+  THANAWI
+}
+
+enum DocType {
+  LESSON
+  EXAM
+  RESOURCE
+}
+
+enum DocStatus {
+  DRAFT
+  APPROVED
+}
+
+enum InvitationStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  USED
+}
+
+enum InvitationKind {
+  INDIVIDUAL
+  BULK
+}
+
+model User {
+  id         String     @id @default(cuid())
+  name       String
+  email      String     @unique
+  password   String
+  role       Role       @default(TEACHER)
+  district   String     @default("المقاطعة الأولى ورقلة")
+  school     String
+  employeeId String     @unique
+  status     UserStatus @default(PENDING)
+  createdAt  DateTime   @default(now())
+
+  // يُستخدم لإبطال جميع جلسات المستخدم فورًا عند تعطيل/رفض الحساب
+  sessionVersion Int @default(0)
+
+  documents       Document[]
+  ticketsCreated  Ticket[]         @relation("CreatedTickets")
+  ticketsAssigned Ticket[]         @relation("AssignedTickets")
+  ticketResponses TicketResponse[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+
+  invitationsCreated Invitation[] @relation("InvitationsCreatedBy")
+  invitationUsed     Invitation?  @relation("InvitationUsedBy")
+
+  @@index([status])
+  @@index([role])
+}
+
+model Invitation {
+  id     String           @id @default(cuid())
+  code   String           @unique // رمز مشفر عشوائيًا (cryptographically secure)
+  kind   InvitationKind   @default(INDIVIDUAL)
+  status InvitationStatus @default(ACTIVE)
+
+  // للدعوات الفردية: البريد المستهدف (اختياري - يسمح بإرسال بريد مباشر)
+  email String?
+
+  maxUses   Int @default(1)
+  usedCount Int @default(0)
+
+  expiresAt DateTime
+
+  createdById String
+  createdBy   User   @relation("InvitationsCreatedBy", fields: [createdById], references: [id])
+
+  // علاقة عكسية - فقط لدعوات فردية (maxUses = 1)
+  usedByUserId String? @unique
+  usedByUser   User?   @relation("InvitationUsedBy", fields: [usedByUserId], references: [id])
+
+  // لتجميع الدعوات الجماعية تحت دفعة واحدة لعرضها مجمّعة في الواجهة
+  batchId String?
+
+  redemptions InvitationRedemption[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([code])
+  @@index([batchId])
+  @@index([createdById])
+}
+
+// سجل كل استخدام فعلي لدعوة (يدعم maxUses > 1 لكل دعوة جماعية)
+model InvitationRedemption {
+  id           String     @id @default(cuid())
+  invitationId String
+  invitation   Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  userId       String     @unique
+  createdAt    DateTime   @default(now())
+
+  @@index([invitationId])
+}
+
+model Ticket {
+  id      String       @id @default(cuid())
+  title   String
+  type    TicketType
+  content String
+  status  TicketStatus @default(OPEN)
+
+  createdById String
+  createdBy   User   @relation("CreatedTickets", fields: [createdById], references: [id])
+
+  assignedToId String?
+  assignedTo   User?   @relation("AssignedTickets", fields: [assignedToId], references: [id])
+
+  responses TicketResponse[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdById])
+  @@index([assignedToId])
+  @@index([status])
+}
+
+model TicketResponse {
+  id        String   @id @default(cuid())
+  ticketId  String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  content   String
+  createdAt DateTime @default(now())
+
+  @@index([ticketId])
+}
+
+model Document {
+  id       String  @id @default(cuid())
+  title    String
+  subject  Subject
+  level    Level
+  type     DocType
+  content  String
+  fileUrl  String?
+  fileName String?
+  fileSize Int?
+  fileMime String?
+
+  authorId String
+  author   User   @relation(fields: [authorId], references: [id])
+
+  status    DocStatus @default(DRAFT)
+  createdAt DateTime  @default(now())
+
+  @@index([authorId])
+  @@index([status])
+  @@index([subject])
+  @@index([level])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  read      Boolean  @default(false)
+  link      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  action    String
+  meta      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+}
